@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" href="icons/icon-180.png">
 <link rel="preload" href="fonts/Jua.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=1">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <header class="tools">
@@ -75,6 +75,7 @@
 </main>
 <div class="grade-bar" id="grade-bar" hidden>
   <p id="grade-help" role="status"></p>
+  <button type="button" class="plain" id="grade-hand">부모님 채점</button>
   <button type="button" class="plain" id="grade-all">나머지 모두 맞음</button>
   <button type="button" class="plain save" id="grade-done">채점 끝</button>
 </div>
@@ -140,6 +141,8 @@
 
 <script src="lessons.js?v=1"></script>
 <script src="hangul-strokes.js?v=1"></script>
-<script src="app.js?v=1"></script>
+<script src="hangul-model.js?v=3"></script>
+<script src="judge.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

@@ -1,8 +1,8 @@
 // 인터넷이 되면 늘 새 파일을 받고, 안 되면 마지막으로 받아 둔 파일로 연다.
 // 같은 주소(jkkim0309.github.io)에 다른 앱이 있을 수 있어서, 이름이 PREFIX로 시작하는 이 앱의 옛 저장분만 지운다.
 const PREFIX = "hangul-house-";
-const CACHE = `${PREFIX}files-v1`;
-const FILES = ["./", "style.css", "lessons.js", "hangul-strokes.js", "app.js", "fonts/Jua.woff2", "manifest.webmanifest", "icons/icon-180.png", "icons/icon-512.png"];
+const CACHE = `${PREFIX}files-v3`;
+const FILES = ["./", "style.css", "lessons.js", "hangul-strokes.js", "hangul-model.js", "judge.js", "app.js", "fonts/Jua.woff2", "manifest.webmanifest", "icons/icon-180.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE)

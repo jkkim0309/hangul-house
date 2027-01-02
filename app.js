@@ -31,6 +31,11 @@ const SHEET_STYLE = `<style>
   #sheet .house:not([data-mark="right"]) :is(.cheer, .circle) { display: none; }
   #sheet .house[data-mark="wrong"] { --roof: #e8685c; --wall: #bf4338; --room: #ffd9d5; }
   #sheet .house[data-mark="wrong"] .cell rect { fill: #ffe3e0; }
+  #sheet .house[data-mark="unsure"] { --roof: #d99208; --wall: #a66f00; --room: #fff3c4; }
+  #sheet .house.auto .cell rect { fill: #fff; }
+  #sheet .house.auto .cell[data-mark="wrong"] rect { fill: #ffb9b1; }
+  #sheet .house.auto .cell[data-mark="unsure"] rect { fill: #ffe57a; }
+  #sheet .cell[data-mark="empty"] rect { stroke: #f07800; stroke-width: 6; stroke-dasharray: 12 8; }
   #sheet .mascot[data-mood="hello"] .glad, #sheet .mascot:not([data-mood="hello"]) .calm { display: none; }
 </style>`;
 // 도토리를 든 다람쥐. 160×160 칸에 그린다.
@@ -93,7 +98,7 @@ const COLORS = {
   purple: { name: "보라색", value: "#6a1fb0" },
 };
 const MIN_LINE = 3; // 이보다 작은 획은 지우다 남은 부스러기로 본다.
-const MARKS = { right: "맞음", wrong: "틀림" };
+const MARKS = { right: "맞음", wrong: "틀림", unsure: "읽기 어려움", empty: "빈칸이 남음" };
 
 const $ = (id) => document.getElementById(id);
 const paper = $("paper"), canvas = $("ink"), ring = $("ring");
@@ -105,10 +110,11 @@ let { term, no, mode } = readPlace();
 let items, houses, paperHeight; // openSheet가 채운다.
 // op: { t: "pen" | "erase", p: [x, y, 굵기, ...], c?: 펜 색깔 } 또는 { t: "clear", prev: 지우거나 바꾸기 전 { turn, round, grades, unlocked } }
 let ops = [];
-// 문제별 { ink, mark }. ink는 채점할 때의 글씨 지문이라, 글씨가 달라지면 표시와 답이 저절로 숨는다.
+// 문제별 { ink, mark, cells }. cells는 자동 채점한 칸별 결과이고, 어른이 정한 표시에는 없다. ink는 채점할 때의 글씨 지문이라, 글씨가 달라지면 표시와 답이 저절로 숨는다.
 let grades = [];
 let round = 0; // 모두 지우거나 새 문제를 받으면 새 장이 된다. 한 장에서는 도토리를 한 번만 받는다.
 let unlocked = false; // 이 장에서 부모님 확인을 마쳤는지
+let busy = false; // 자동 채점이 글씨를 읽는 중인지
 let grading = false; // 어른이 채점하는 중인지
 // 문제 묶음. seed로 섞는 순서가 정해지고, turns에는 급과 방법마다 몇 번째 장인지 적는다.
 const decks = JSON.parse(localStorage.getItem(DECK_STORE)) ?? { seed: Math.floor(Math.random() * 1e9), turns: {} };
@@ -222,6 +228,7 @@ function commit() {
   $("clear").disabled = !activeOps().length;
   renderGrades();
   save();
+  readAhead();
 }
 
 // ---- 공책 그리기 ----
@@ -409,12 +416,12 @@ function drawSheet() {
   fitCanvas();
 }
 function goTo(place) {
-  if (!current) ({ term, no, mode } = { term, no, mode, ...place });
+  if (!current && !busy) ({ term, no, mode } = { term, no, mode, ...place });
   openSheetIfIdle();
   scrollTo(0, 0);
 }
 function openSheetIfIdle() {
-  if (current) renderLevels(); // 쓰는 도중에 누르면 고른 값을 되돌려 놓는다.
+  if (current || busy) renderLevels(); // 쓰는 도중에 누르면 고른 값을 되돌려 놓는다.
   else openSheet();
 }
 $("level").addEventListener("change", (e) => {
@@ -608,6 +615,47 @@ function fingerprint(cells) {
   return h || (cells.some((lines) => lines.length) ? 1 : 0);
 }
 
+// 문제 하나를 자동으로 채점한다. 칸마다 judge.js가 읽은 결과를 모은다.
+const SCORE = { right: 2, unsure: 1, empty: 0, wrong: 0 };
+function judgeHouse(i, ink) {
+  const { cells } = houses[i], held = ink.map((lines) => [...lines]), results = cells.map((cell, k) => judgeCell(ink[k], cell));
+  const loose = new Set(), score = (...list) => list.reduce((sum, { mark }) => sum + SCORE[mark], 0);
+  // 옆 칸에 걸친 획은 어느 글자의 것인지 헷갈린다. 옮겨 보고 더 잘 맞으면 그쪽 획으로 본다.
+  cells.forEach(({ x, size, y }, k) => {
+    for (const line of ink[k]) {
+      const { cx } = extent([line]), to = cx < x + size * .15 ? k - 1 : cx > x + size * .85 ? k + 1 : -1;
+      if (cells[to]?.y !== y || results[k].mark === "right") continue;
+      const from = held[k].filter((l) => l !== line), into = [...held[to], line];
+      const after = [judgeCell(from, cells[k]), judgeCell(into, cells[to])];
+      if (score(...after) > score(results[k], results[to])) [held[k], held[to], results[k], results[to]] = [from, into, ...after];
+      else loose.add(k).add(to);
+    }
+  });
+  for (const k of loose) if (results[k].mark === "wrong") results[k].mark = "unsure";
+  const marks = settle(results);
+  // 써야 할 칸이 비었으면 아직 덜 쓴 것이다. 띄어 쓸 칸에 글자를 써서 밀린 것은 틀린 답이다.
+  const shifted = cells.some(({ char }, k) => char === " " && marks[k] === "wrong");
+  const mark = marks.includes("empty") && !shifted ? "empty"
+    : marks.includes("wrong") || marks.includes("empty") ? "wrong" : marks.includes("unsure") ? "unsure" : "right";
+  return { mark, cells: marks };
+}
+
+// 쓰다가 잠깐 쉬는 동안 한 칸씩 미리 읽어 둔다. 그래서 채점을 누르면 오래 기다리지 않는다.
+let aheadTimer;
+function readAhead(wait = 1200) {
+  clearTimeout(aheadTimer);
+  aheadTimer = setTimeout(() => {
+    if (current || busy || grading) return;
+    const sheet = readCells();
+    for (let i = 0; i < sheet.length; i++) {
+      const k = sheet[i].findIndex((lines, n) => lines.length && !hasRead(lines, houses[i].cells[n]));
+      if (k < 0) continue;
+      judgeCell(sheet[i][k], houses[i].cells[k]);
+      return readAhead(80);
+    }
+  }, wait);
+}
+
 // 써야 할 칸을 다 채웠는지
 const isFull = (cells, i) => houses[i].cells.every(({ char }, k) => char === " " || cells[k].length);
 
@@ -617,6 +665,7 @@ function setGrading(on) {
   grading = on;
   paper.classList.toggle("grading", on);
   $("grade-bar").hidden = !on;
+  $("grade-bar").classList.toggle("by-hand", on);
   $("grade").setAttribute("aria-pressed", String(on));
   $("grade-help").textContent = "집을 누르면 맞음, 한 번 더 누르면 틀림이에요.";
 }
@@ -628,7 +677,13 @@ function startGrading() {
 }
 function endGrading() {
   setGrading(false);
+  showGrades();
+}
+// 채점한 결과를 보여 주고, 모두 맞았으면 도토리를 준다.
+function showGrades() {
   commit();
+  $("grade-bar").hidden = false; // 모두 맞았을 때도 어른이 고칠 수 있다.
+  $("grade-help").textContent = $("sheet").querySelector('.house[data-mark="unsure"]') ? "노란 집은 틀린 것이 아니라 읽기 어려운 거예요. 부모님이 봐 주세요." : "채점은 부모님이 고칠 수 있어요.";
   scrollTo(0, 0);
   $("sheet").classList.add("reveal");
   setTimeout(() => $("sheet").classList.remove("reveal"), 1500);
@@ -656,18 +711,38 @@ $("grade-all").addEventListener("click", () => {
   let skipped = 0;
   readCells().forEach((cells, i) => {
     if (!fingerprint(cells) || !isFull(cells, i)) skipped++;
-    else if (grades[i]?.ink !== fingerprint(cells)) mark(i, cells, "right");
+    else if (grades[i]?.ink !== fingerprint(cells) || !["right", "wrong"].includes(grades[i].mark)) mark(i, cells, "right");
   });
   play([[784, 0], [1047, .09]]);
   commit();
   $("grade-help").textContent = skipped ? `빈칸이 있는 집 ${skipped}개는 빼고 맞음으로 했어요.` : "모두 정했어요. 틀린 집이 있으면 눌러 주세요.";
 });
 $("grade-done").addEventListener("click", endGrading);
-$("grade").addEventListener("click", () => {
-  if (current) return;
-  if (grading) endGrading();
-  else if (unlocked) startGrading();
+function askGrading() {
+  if (unlocked) startGrading();
   else askParent();
+}
+$("grade-hand").addEventListener("click", askGrading);
+
+// ---- 자동 채점: 읽기 어려운 것은 노랗게 두고, 어른이 모두 고칠 수 있다 ----
+
+$("grade").addEventListener("click", async () => {
+  if (current || busy) return;
+  if (grading) return endGrading();
+  stopDemo();
+  $("tip").hidden = true;
+  busy = true;
+  speak("글씨를 읽고 있어요.", "잠깐만 기다려 주세요.", "hello");
+  const sheet = readCells();
+  for (let i = 0; i < sheet.length; i++) {
+    const ink = fingerprint(sheet[i]);
+    // 글씨가 그대로면 어른이 정한 표시를 지킨다.
+    if (!ink || (grades[i]?.ink === ink && !grades[i].cells)) continue;
+    await new Promise((next) => setTimeout(next)); // 읽는 동안 화면이 멈추지 않게 한다.
+    grades[i] = { ink, ...judgeHouse(i, sheet[i]) };
+  }
+  busy = false;
+  showGrades();
 });
 
 // ---- 부모님 확인: 채점하면 도토리를 받을 수 있어서, 저학년이 못 푸는 곱셈으로 막는다 ----
@@ -711,28 +786,31 @@ $("gate-ok").addEventListener("click", () => {
 $("gate-close").addEventListener("click", () => $("gate").close());
 
 function renderGrades() {
-  const count = { right: 0, wrong: 0, blank: 0, pending: 0 };
+  const count = { right: 0, wrong: 0, unsure: 0, empty: 0, blank: 0, pending: 0 };
   const drawn = document.querySelectorAll("#sheet .house");
   readCells().map(fingerprint).forEach((ink, i) => {
-    const mark = ink && grades[i]?.ink === ink ? grades[i].mark : null;
+    const grade = ink && grades[i]?.ink === ink ? grades[i] : null, mark = grade?.mark ?? null, shown = mark && mark !== "empty";
     count[mark ?? (ink ? "pending" : "blank")]++;
     drawn[i].dataset.mark = mark ?? "";
-    drawn[i].querySelector(".show").textContent = mode === "copy" || (mode === "dictation" && (mark || grading)) ? items[i] : "";
+    drawn[i].classList.toggle("auto", !!grade?.cells);
+    [...drawn[i].querySelectorAll(".cell")].slice(-houses[i].cells.length).forEach((cell, k) => { cell.dataset.mark = grade?.cells?.[k] ?? ""; });
+    drawn[i].querySelector(".show").textContent = mode === "copy" || (mode === "dictation" && (shown || grading)) ? items[i] : "";
     markButtons[i].setAttribute("aria-label", `${i + 1}번 ${items[i]} ${mark ? MARKS[mark] : ink ? "채점 전" : "빈칸"}`);
   });
   const total = items.length;
   $("grade").disabled = count.blank === total && !grading;
   if (grading) {
     speak("어른이 채점하고 있어요.", "집을 눌러 맞음과 틀림을 정해 주세요.", "hello");
-  } else if (count.right + count.wrong === 0) {
+  } else if (count.right + count.wrong + count.unsure + count.empty === 0) {
     speak(`${sheetName()} ${LESSONS[term].sheets[no].title}`, MODES[mode].hello, "hello");
   } else if (count.right === total) {
     speak(`${total}문제 모두 맞았어요!`, "정말 대단해요! 도토리를 받았어요.", "glad");
   } else {
     speak(`${total}문제 중 ${count.right}개 맞았어요!`, [
+      count.empty && `빈칸이 남은 집 ${count.empty}개`,
       count.pending && `채점할 집 ${count.pending}개`,
       count.blank && `안 쓴 집 ${count.blank}개`,
-      count.wrong && "빨간 집은 다시 써 봐요",
+      count.unsure ? "노란 집은 읽기 어려워요" : count.wrong && "빨간 집은 다시 써 봐요",
     ].filter(Boolean).join(" · "), count.right ? "glad" : "hello");
   }
 }
@@ -1094,7 +1172,7 @@ async function capture(now) {
 }
 
 $("capture").addEventListener("click", async () => {
-  if (current || $("shot").open) return;
+  if (current || busy || $("shot").open) return;
   const now = new Date(), two = (n) => String(n).padStart(2, "0");
   const url = URL.createObjectURL(await capture(now));
   $("shot-image").src = $("shot-save").href = url;
@@ -1108,7 +1186,8 @@ $("shot").addEventListener("close", () => URL.revokeObjectURL($("shot-image").sr
 
 canvas.addEventListener("pointerdown", (e) => {
   // 손가락은 스크롤 전용이라 손바닥이 닿아도 글씨가 써지지 않는다.
-  if (current || e.pointerType === "touch" || e.button !== 0) return;
+  if (current || busy || e.pointerType === "touch" || e.button !== 0) return;
+  if (!grading) $("grade-bar").hidden = true;
   stopDemo();
   $("tip").hidden = true;
   canvas.setPointerCapture(e.pointerId);
@@ -1193,7 +1272,7 @@ document.addEventListener("pointerdown", (e) => {
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") showPalette(false); });
 // 획을 긋는 도중에 다른 손으로 누르면 진행 중인 획의 순서가 꼬이므로 무시한다.
 $("undo").addEventListener("click", () => {
-  if (current) return;
+  if (current || busy) return;
   const { prev } = ops.pop();
   if (prev) turnTo(prev);
   redraw();
@@ -1217,9 +1296,9 @@ function turnTo({ turn, ...page }) {
   items = deal(LESSONS[term].sheets[no].items, turn);
   drawSheet();
 }
-$("clear").addEventListener("click", () => { if (!current) turnPage(turnNow()); });
+$("clear").addEventListener("click", () => { if (!current && !busy) turnPage(turnNow()); });
 $("renew").addEventListener("click", () => {
-  if (current) return;
+  if (current || busy) return;
   turnPage(turnNow() + 1);
   scrollTo(0, 0);
 });
